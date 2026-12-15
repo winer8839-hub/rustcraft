@@ -59,37 +59,64 @@ fn uniform_layout(device: &wgpu::Device, vis: wgpu::ShaderStages) -> wgpu::BindG
     })
 }
 
-impl Renderer {
-    pub fn new(window: Arc<Window>) -> Self {
-        let size = window.inner_size();
-        let (w, h) = (size.width.max(1), size.height.max(1));
-
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::PRIMARY | wgpu::Backends::GL,
-            ..Default::default()
-        });
-        let surface = instance.create_surface(window).expect("surface");
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+fn init_gpu(
+    window: &Arc<Window>,
+) -> Result<(wgpu::Surface<'static>, wgpu::Adapter, wgpu::Device, wgpu::Queue), String> {
+    let mut errs = String::new();
+    for (name, backends) in [("vulkan", wgpu::Backends::VULKAN), ("gl", wgpu::Backends::GL)] {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends, ..Default::default() });
+        let surface = match instance.create_surface(window.clone()) {
+            Ok(s) => s,
+            Err(e) => {
+                errs += &format!("{name}: surface: {e}\n");
+                continue;
+            }
+        };
+        let adapter = match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::LowPower,
             compatible_surface: Some(&surface),
             force_fallback_adapter: false,
-        }))
-        .expect("no GPU adapter");
-        log::info!("GPU: {:?}", adapter.get_info());
-        let (device, queue) = pollster::block_on(adapter.request_device(
-            &wgpu::DeviceDescriptor {
-                label: Some("rustcraft"),
-                required_features: wgpu::Features::empty(),
-                required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
-                memory_hints: wgpu::MemoryHints::MemoryUsage,
-            },
-            None,
-        ))
-        .expect("device");
+        })) {
+            Some(a) => a,
+            None => {
+                errs += &format!("{name}: нет подходящего адаптера\n");
+                continue;
+            }
+        };
+        crate::note(&format!("{name} адаптер: {:?}", adapter.get_info()));
+        let desc = wgpu::DeviceDescriptor {
+            label: Some("rustcraft"),
+            required_features: wgpu::Features::empty(),
+            required_limits: wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits()),
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
+        };
+        match pollster::block_on(adapter.request_device(&desc, None)) {
+            Ok((d, q)) => {
+                crate::note(&format!("используется бэкенд: {name}"));
+                return Ok((surface, adapter, d, q));
+            }
+            Err(e) => errs += &format!("{name}: device: {e}\n"),
+        }
+    }
+    Err(errs)
+}
 
+impl Renderer {
+    pub fn new(window: Arc<Window>) -> Result<Self, String> {
+        let size = window.inner_size();
+        let (w, h) = (size.width.max(1), size.height.max(1));
+
+        let (surface, adapter, device, queue) = init_gpu(&window)?;
+
+        device.on_uncaptured_error(Box::new(|e| crate::note(&format!("wgpu error: {e}"))));
         let caps = surface.get_capabilities(&adapter);
+        if caps.formats.is_empty() {
+            return Err("поверхность не поддерживает ни одного формата".into());
+        }
         let format = caps.formats.iter().copied().find(|f| !f.is_srgb()).unwrap_or(caps.formats[0]);
-        let mut config = surface.get_default_config(&adapter, w, h).expect("surface config");
+        let mut config = surface
+            .get_default_config(&adapter, w, h)
+            .ok_or_else(|| "get_default_config вернул None".to_string())?;
         config.format = format;
         config.present_mode = wgpu::PresentMode::Fifo;
         surface.configure(&device, &config);
@@ -232,10 +259,10 @@ impl Renderer {
         });
 
         let depth = make_depth(&device, w, h);
-        Self {
+        Ok(Self {
             surface, device, queue, config, depth, world_pipe, world_ubuf, world_bind,
             vbuf, ibuf, index_count: idx.len() as u32, hud_pipe, hud_ubuf, hud_bind, hud_vbuf,
-        }
+        })
     }
 
 

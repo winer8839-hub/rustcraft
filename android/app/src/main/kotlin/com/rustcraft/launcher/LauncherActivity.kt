@@ -11,6 +11,8 @@ import android.view.Gravity
 import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.ScrollView
+import java.io.File
 import android.widget.TextView
 
 /** Лаунчер этапа 1: тёмный экран, PLAY запускает Rust-движок, EXIT закрывает приложение. */
@@ -48,7 +50,29 @@ class LauncherActivity : Activity() {
         })
         root.addView(makeButton("ВЫХОД", Color.rgb(40, 40, 48), 280, 56, 16f) { finishAffinity() })
 
-        setContentView(root)
+        val crash = File(filesDir, "crash.log").takeIf { it.exists() }?.readText()
+        val info = File(filesDir, "info.log").takeIf { it.exists() }?.readText()
+        if (crash != null || info != null) {
+            val report = buildString {
+                if (crash != null) append("ОШИБКА ПРОШЛОГО ЗАПУСКА:\n").append(crash.take(1500)).append("\n\n")
+                if (info != null) append("Диагностика:\n").append(info.take(800))
+            }
+            val tv = TextView(this).apply {
+                text = report
+                textSize = 11f
+                setTextIsSelectable(true)
+                setTextColor(if (crash != null) Color.rgb(255, 140, 120) else Color.rgb(140, 140, 155))
+                setPadding(40, 24, 40, 24)
+            }
+            root.addView(tv)
+        }
+
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            setBackgroundColor(Color.rgb(14, 14, 18))
+            addView(root)
+        }
+        setContentView(scroll)
     }
 
     private fun makeButton(label: String, color: Int, wDp: Int, hDp: Int, sp: Float, onClick: () -> Unit): Button {

@@ -15,6 +15,30 @@ use winit::{
     window::{Window, WindowId},
 };
 
+static LOG_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Запись диагностики: в logcat и в файл info.log (его показывает лаунчер).
+pub(crate) fn note(s: &str) {
+    log::info!("{s}");
+    if let Some(d) = LOG_DIR.get() {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(d.join("info.log")) {
+            let _ = writeln!(f, "{s}");
+        }
+    }
+}
+
+fn write_crash(s: &str) {
+    log::error!("{s}");
+    if let Some(d) = LOG_DIR.get() {
+        let _ = std::fs::write(d.join("crash.log"), s);
+    }
+}
+
+fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|info| write_crash(&format!("PANIC: {info}"))));
+}
+
 const MOVE_SPEED: f32 = 9.0;
 const MOUSE_ID: u64 = u64::MAX;
 
@@ -89,7 +113,14 @@ impl ApplicationHandler for Game {
                 .create_window(Window::default_attributes().with_title("RustCraft"))
                 .expect("window"),
         );
-        self.gfx = Some(renderer::Renderer::new(window.clone()));
+        match renderer::Renderer::new(window.clone()) {
+            Ok(r) => self.gfx = Some(r),
+            Err(e) => {
+                write_crash(&format!("Не удалось запустить графику:\n{e}"));
+                event_loop.exit();
+                return;
+            }
+        }
         self.window = Some(window.clone());
         self.set_size(window.inner_size());
         self.last = Instant::now();
@@ -144,6 +175,13 @@ pub fn run(event_loop: EventLoop<()>) {
 #[no_mangle]
 fn android_main(app: winit::platform::android::activity::AndroidApp) {
     use winit::platform::android::EventLoopBuilderExtAndroid;
+    if let Some(dir) = app.internal_data_path() {
+        let _ = std::fs::remove_file(dir.join("crash.log"));
+        let _ = std::fs::remove_file(dir.join("info.log"));
+        let _ = LOG_DIR.set(dir);
+    }
+    install_panic_hook();
+    note("RustCraft запущен");
     android_logger::init_once(
         android_logger::Config::default().with_max_level(log::LevelFilter::Info).with_tag("RustCraft"),
     );
