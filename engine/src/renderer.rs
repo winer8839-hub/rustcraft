@@ -15,6 +15,7 @@ struct WorldUniform {
 }
 
 pub struct Renderer {
+    pub backend: &'static str,
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -59,43 +60,67 @@ fn uniform_layout(device: &wgpu::Device, vis: wgpu::ShaderStages) -> wgpu::BindG
     })
 }
 
-fn init_gpu(
-    window: &Arc<Window>,
-) -> Result<(wgpu::Surface<'static>, wgpu::Adapter, wgpu::Device, wgpu::Queue), String> {
+type Gpu = (&'static str, wgpu::Surface<'static>, wgpu::Adapter, wgpu::Device, wgpu::Queue);
+
+fn init_gpu(window: &Arc<Window>) -> Result<Gpu, String> {
     let mut errs = String::new();
-    for (name, backends) in [("vulkan", wgpu::Backends::VULKAN), ("gl", wgpu::Backends::GL)] {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends, ..Default::default() });
-        let surface = match instance.create_surface(window.clone()) {
-            Ok(s) => s,
-            Err(e) => {
-                errs += &format!("{name}: surface: {e}\n");
+    let prev = crate::state_read().unwrap_or_default();
+    let (prev_b, prev_st) = prev.split_once(':').unwrap_or(("", ""));
+    let mut order: Vec<&'static str> = vec!["vulkan", "gl"];
+    match prev_st {
+        "ok" => order.sort_by_key(|n| *n != prev_b),
+        "trying" => {
+            crate::note(&format!("прошлый запуск на {prev_b} упал, пробуем другой бэкенд"));
+            order.retain(|n| *n != prev_b);
+        }
+        _ => {}
+    }
+    // Проход 0: пропускаем Vulkan на PowerVR (нестабильный драйвер), если он ещё не доказал работу.
+    for pass in 0..2 {
+        for &name in &order {
+            let backends = if name == "vulkan" { wgpu::Backends::VULKAN } else { wgpu::Backends::GL };
+            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends, ..Default::default() });
+            let surface = match instance.create_surface(window.clone()) {
+                Ok(s) => s,
+                Err(e) => {
+                    errs += &format!("{name}: surface: {e}\n");
+                    continue;
+                }
+            };
+            let adapter = match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::LowPower,
+                compatible_surface: Some(&surface),
+                force_fallback_adapter: false,
+            })) {
+                Some(a) => a,
+                None => {
+                    errs += &format!("{name}: нет подходящего адаптера\n");
+                    continue;
+                }
+            };
+            let info = adapter.get_info();
+            crate::note(&format!("{name} адаптер: {}", info.name));
+            let proven = prev_b == name && prev_st == "ok";
+            if pass == 0 && name == "vulkan" && info.name.contains("PowerVR") && !proven {
+                crate::note("PowerVR + Vulkan: пропускаю, сначала пробую OpenGL");
                 continue;
             }
-        };
-        let adapter = match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::LowPower,
-            compatible_surface: Some(&surface),
-            force_fallback_adapter: false,
-        })) {
-            Some(a) => a,
-            None => {
-                errs += &format!("{name}: нет подходящего адаптера\n");
-                continue;
+            let desc = wgpu::DeviceDescriptor {
+                label: Some("rustcraft"),
+                required_features: wgpu::Features::empty(),
+                required_limits: wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits()),
+                memory_hints: wgpu::MemoryHints::MemoryUsage,
+            };
+            match pollster::block_on(adapter.request_device(&desc, None)) {
+                Ok((d, q)) => {
+                    crate::note(&format!("используется бэкенд: {name}"));
+                    if !proven {
+                        crate::state_write(&format!("{name}:trying"));
+                    }
+                    return Ok((name, surface, adapter, d, q));
+                }
+                Err(e) => errs += &format!("{name}: device: {e}\n"),
             }
-        };
-        crate::note(&format!("{name} адаптер: {:?}", adapter.get_info()));
-        let desc = wgpu::DeviceDescriptor {
-            label: Some("rustcraft"),
-            required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits()),
-            memory_hints: wgpu::MemoryHints::MemoryUsage,
-        };
-        match pollster::block_on(adapter.request_device(&desc, None)) {
-            Ok((d, q)) => {
-                crate::note(&format!("используется бэкенд: {name}"));
-                return Ok((surface, adapter, d, q));
-            }
-            Err(e) => errs += &format!("{name}: device: {e}\n"),
         }
     }
     Err(errs)
@@ -106,7 +131,7 @@ impl Renderer {
         let size = window.inner_size();
         let (w, h) = (size.width.max(1), size.height.max(1));
 
-        let (surface, adapter, device, queue) = init_gpu(&window)?;
+        let (backend, surface, adapter, device, queue) = init_gpu(&window)?;
 
         device.on_uncaptured_error(Box::new(|e| crate::note(&format!("wgpu error: {e}"))));
         let caps = surface.get_capabilities(&adapter);
@@ -120,6 +145,7 @@ impl Renderer {
         config.format = format;
         config.present_mode = wgpu::PresentMode::Fifo;
         surface.configure(&device, &config);
+        crate::note(&format!("поверхность настроена: {:?} {}x{}", config.format, w, h));
 
         // --- мир ---
         let (verts, idx) = world::build_mesh();
@@ -258,9 +284,10 @@ impl Renderer {
             mapped_at_creation: false,
         });
 
+        crate::note("пайплайны созданы");
         let depth = make_depth(&device, w, h);
         Ok(Self {
-            surface, device, queue, config, depth, world_pipe, world_ubuf, world_bind,
+            backend, surface, device, queue, config, depth, world_pipe, world_ubuf, world_bind,
             vbuf, ibuf, index_count: idx.len() as u32, hud_pipe, hud_ubuf, hud_bind, hud_vbuf,
         })
     }

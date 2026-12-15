@@ -28,6 +28,18 @@ pub(crate) fn note(s: &str) {
     }
 }
 
+/// Маркер выбранного бэкенда: "<имя>:trying" (запуск начат) или "<имя>:ok" (кадры рисуются).
+/// Если остался "trying" - прошлый запуск упал нативно (драйвер), и бэкенд меняется.
+pub(crate) fn state_read() -> Option<String> {
+    LOG_DIR.get().and_then(|d| std::fs::read_to_string(d.join("backend.txt")).ok())
+}
+
+pub(crate) fn state_write(s: &str) {
+    if let Some(d) = LOG_DIR.get() {
+        let _ = std::fs::write(d.join("backend.txt"), s);
+    }
+}
+
 fn write_crash(s: &str) {
     log::error!("{s}");
     if let Some(d) = LOG_DIR.get() {
@@ -49,6 +61,7 @@ struct Game {
     input: input::Input,
     fps: hud::FpsCounter,
     last: Instant,
+    ok_frames: u32,
     mouse: (f32, f32),
 }
 
@@ -61,6 +74,7 @@ impl Game {
             input: input::Input::new(),
             fps: hud::FpsCounter::new(),
             last: Instant::now(),
+            ok_frames: 0,
             mouse: (0.0, 0.0),
         }
     }
@@ -94,7 +108,16 @@ impl Game {
         let hud = hud::build(&self.input, self.fps.fps);
         if let Some(g) = self.gfx.as_mut() {
             match g.render(&self.cam, &hud) {
-                Ok(()) => {}
+                Ok(()) => {
+                    self.ok_frames += 1;
+                    if self.ok_frames == 1 {
+                        note("первый кадр нарисован");
+                    }
+                    if self.ok_frames == 60 {
+                        state_write(&format!("{}:ok", g.backend));
+                        note("60 кадров без сбоев");
+                    }
+                }
                 Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => g.reconfigure(),
                 Err(wgpu::SurfaceError::OutOfMemory) => event_loop.exit(),
                 Err(e) => log::warn!("render: {e:?}"),
