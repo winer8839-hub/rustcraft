@@ -55,7 +55,7 @@ class LauncherActivity : Activity() {
         if (crash != null || info != null) {
             val report = buildString {
                 if (crash != null) append("ОШИБКА ПРОШЛОГО ЗАПУСКА:\n").append(crash.take(1500)).append("\n\n")
-                if (info != null) append("Диагностика:\n").append(info.take(800))
+                if (info != null) append("Диагностика (последние строки):\n").append(info.lines().filter { it.isNotBlank() }.takeLast(16).joinToString("\n"))
             }
             val tv = TextView(this).apply {
                 text = report
