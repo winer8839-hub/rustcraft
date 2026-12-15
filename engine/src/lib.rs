@@ -128,6 +128,7 @@ impl Game {
 
 impl ApplicationHandler for Game {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        note("событие: resumed");
         if self.gfx.is_some() {
             return;
         }
@@ -150,6 +151,7 @@ impl ApplicationHandler for Game {
     }
 
     fn suspended(&mut self, _: &ActiveEventLoop) {
+        note("событие: suspended");
         // Android уничтожает поверхность при сворачивании: освобождаем GPU-ресурсы.
         self.gfx = None;
         self.window = None;
@@ -157,8 +159,15 @@ impl ApplicationHandler for Game {
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::Resized(s) => self.set_size(s),
+            WindowEvent::CloseRequested => {
+                note("событие: CloseRequested");
+                event_loop.exit()
+            }
+            WindowEvent::Destroyed => note("событие: Destroyed"),
+            WindowEvent::Resized(s) => {
+                note(&format!("событие: Resized {}x{}", s.width, s.height));
+                self.set_size(s)
+            }
             WindowEvent::Touch(t) => {
                 let phase = match t.phase {
                     TouchPhase::Started => input::Phase::Start,

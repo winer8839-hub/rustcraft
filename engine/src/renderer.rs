@@ -16,6 +16,7 @@ struct WorldUniform {
 
 pub struct Renderer {
     pub backend: &'static str,
+    frames: u32,
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -84,6 +85,7 @@ fn init_gpu(window: &Arc<Window>) -> Result<Gpu, String> {
                 Ok(s) => s,
                 Err(e) => {
                     errs += &format!("{name}: surface: {e}\n");
+                    crate::note(&format!("{name}: surface: {e}"));
                     continue;
                 }
             };
@@ -95,6 +97,7 @@ fn init_gpu(window: &Arc<Window>) -> Result<Gpu, String> {
                 Some(a) => a,
                 None => {
                     errs += &format!("{name}: нет подходящего адаптера\n");
+                    crate::note(&format!("{name}: нет подходящего адаптера"));
                     continue;
                 }
             };
@@ -119,7 +122,10 @@ fn init_gpu(window: &Arc<Window>) -> Result<Gpu, String> {
                     }
                     return Ok((name, surface, adapter, d, q));
                 }
-                Err(e) => errs += &format!("{name}: device: {e}\n"),
+                Err(e) => {
+                    errs += &format!("{name}: device: {e}\n");
+                    crate::note(&format!("{name}: device: {e}"));
+                }
             }
         }
     }
@@ -287,7 +293,7 @@ impl Renderer {
         crate::note("пайплайны созданы");
         let depth = make_depth(&device, w, h);
         Ok(Self {
-            backend, surface, device, queue, config, depth, world_pipe, world_ubuf, world_bind,
+            backend, frames: 0, surface, device, queue, config, depth, world_pipe, world_ubuf, world_bind,
             vbuf, ibuf, index_count: idx.len() as u32, hud_pipe, hud_ubuf, hud_bind, hud_vbuf,
         })
     }
@@ -304,7 +310,16 @@ impl Renderer {
     }
 
     pub fn render(&mut self, cam: &Camera, hud: &[HudVertex]) -> Result<(), wgpu::SurfaceError> {
+        let dbg = self.frames < 3;
+        self.frames += 1;
+        let step = |m: &str| {
+            if dbg {
+                crate::note(&format!("кадр: {m}"));
+            }
+        };
+        step("get_current_texture");
         let frame = self.surface.get_current_texture()?;
+        step("texture получена");
         let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
         let (w, h) = (self.config.width as f32, self.config.height as f32);
 
@@ -314,6 +329,7 @@ impl Renderer {
         let n = hud.len().min(HUD_MAX_VERTS as usize);
         self.queue.write_buffer(&self.hud_vbuf, 0, bytemuck::cast_slice(&hud[..n]));
 
+        step("буферы записаны");
         let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -325,7 +341,7 @@ impl Renderer {
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &self.depth,
-                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
                     stencil_ops: None,
                 }),
                 timestamp_writes: None,
@@ -342,8 +358,11 @@ impl Renderer {
             pass.set_vertex_buffer(0, self.hud_vbuf.slice(..));
             pass.draw(0..n as u32, 0..1);
         }
+        step("проход записан");
         self.queue.submit(Some(enc.finish()));
+        step("submit готов");
         frame.present();
+        step("present готов");
         Ok(())
     }
 
