@@ -15,6 +15,7 @@ jobs:
         with: { distribution: temurin, java-version: 17 }
       - uses: dtolnay/rust-toolchain@stable
         with: { targets: aarch64-linux-android,armv7-linux-androideabi }
+      - run: rustup target add aarch64-linux-android armv7-linux-androideabi
       - uses: Swatinem/rust-cache@v2
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked
