@@ -40,6 +40,29 @@ pub(crate) fn state_write(s: &str) {
     }
 }
 
+/// Логгер: предупреждения/ошибки и сообщения wgpu пишутся в info.log, чтобы лаунчер показал их на экране.
+struct FileLogger;
+
+impl log::Log for FileLogger {
+    fn enabled(&self, m: &log::Metadata) -> bool {
+        m.level() <= log::Level::Info
+    }
+    fn log(&self, r: &log::Record) {
+        if !self.enabled(r.metadata()) {
+            return;
+        }
+        if r.level() <= log::Level::Warn || r.target().starts_with("wgpu") {
+            if let Some(d) = LOG_DIR.get() {
+                use std::io::Write;
+                if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(d.join("info.log")) {
+                    let _ = writeln!(f, "[{} {}] {}", r.level(), r.target(), r.args());
+                }
+            }
+        }
+    }
+    fn flush(&self) {}
+}
+
 fn write_crash(s: &str) {
     log::error!("{s}");
     if let Some(d) = LOG_DIR.get() {
@@ -212,11 +235,10 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
         let _ = std::fs::remove_file(dir.join("info.log"));
         let _ = LOG_DIR.set(dir);
     }
+    let _ = log::set_logger(&FileLogger);
+    log::set_max_level(log::LevelFilter::Info);
     install_panic_hook();
     note("RustCraft запущен");
-    android_logger::init_once(
-        android_logger::Config::default().with_max_level(log::LevelFilter::Info).with_tag("RustCraft"),
-    );
     let event_loop = EventLoop::builder().with_android_app(app).build().expect("event loop");
     run(event_loop);
 }
