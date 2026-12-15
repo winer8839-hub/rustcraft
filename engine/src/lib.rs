@@ -1,0 +1,152 @@
+//! RustCraft - ядро. Точки входа: `run` (ПК) и `android_main` (Android).
+mod camera;
+mod hud;
+mod input;
+mod renderer;
+mod world;
+
+use glam::Vec3;
+use std::{sync::Arc, time::Instant};
+use winit::{
+    application::ApplicationHandler,
+    dpi::PhysicalSize,
+    event::{ElementState, MouseButton, TouchPhase, WindowEvent},
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
+    window::{Window, WindowId},
+};
+
+const MOVE_SPEED: f32 = 9.0;
+const MOUSE_ID: u64 = u64::MAX;
+
+struct Game {
+    window: Option<Arc<Window>>,
+    gfx: Option<renderer::Renderer>,
+    cam: camera::Camera,
+    input: input::Input,
+    fps: hud::FpsCounter,
+    last: Instant,
+    mouse: (f32, f32),
+}
+
+impl Game {
+    fn new() -> Self {
+        Self {
+            window: None,
+            gfx: None,
+            cam: camera::Camera::new(),
+            input: input::Input::new(),
+            fps: hud::FpsCounter::new(),
+            last: Instant::now(),
+            mouse: (0.0, 0.0),
+        }
+    }
+
+    fn set_size(&mut self, s: PhysicalSize<u32>) {
+        self.input.w = s.width.max(1) as f32;
+        self.input.h = s.height.max(1) as f32;
+        if let Some(g) = self.gfx.as_mut() {
+            g.resize(s.width, s.height);
+        }
+    }
+
+    fn frame(&mut self, event_loop: &ActiveEventLoop) {
+        let now = Instant::now();
+        let dt = (now - self.last).as_secs_f32().min(0.1);
+        self.last = now;
+
+        let (dyaw, dpitch) = self.input.take_look();
+        self.cam.rotate(dyaw, dpitch);
+        let m = self.input.move_axis();
+        let mut vel = self.cam.forward_flat() * m.y + self.cam.right() * m.x;
+        if self.input.held(input::Role::Up) {
+            vel += Vec3::Y;
+        }
+        if self.input.held(input::Role::Down) {
+            vel -= Vec3::Y;
+        }
+        self.cam.pos += vel * MOVE_SPEED * dt;
+        self.fps.tick(dt);
+
+        let hud = hud::build(&self.input, self.fps.fps);
+        if let Some(g) = self.gfx.as_mut() {
+            match g.render(&self.cam, &hud) {
+                Ok(()) => {}
+                Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => g.reconfigure(),
+                Err(wgpu::SurfaceError::OutOfMemory) => event_loop.exit(),
+                Err(e) => log::warn!("render: {e:?}"),
+            }
+        }
+    }
+}
+
+impl ApplicationHandler for Game {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.gfx.is_some() {
+            return;
+        }
+        let window = Arc::new(
+            event_loop
+                .create_window(Window::default_attributes().with_title("RustCraft"))
+                .expect("window"),
+        );
+        self.gfx = Some(renderer::Renderer::new(window.clone()));
+        self.window = Some(window.clone());
+        self.set_size(window.inner_size());
+        self.last = Instant::now();
+    }
+
+    fn suspended(&mut self, _: &ActiveEventLoop) {
+        // Android уничтожает поверхность при сворачивании: освобождаем GPU-ресурсы.
+        self.gfx = None;
+        self.window = None;
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Resized(s) => self.set_size(s),
+            WindowEvent::Touch(t) => {
+                let phase = match t.phase {
+                    TouchPhase::Started => input::Phase::Start,
+                    TouchPhase::Moved => input::Phase::Move,
+                    TouchPhase::Ended | TouchPhase::Cancelled => input::Phase::End,
+                };
+                self.input.touch(t.id, phase, t.location.x as f32, t.location.y as f32);
+            }
+            // Мышь эмулирует палец (для отладки на ПК).
+            WindowEvent::CursorMoved { position, .. } => {
+                self.mouse = (position.x as f32, position.y as f32);
+                self.input.touch(MOUSE_ID, input::Phase::Move, self.mouse.0, self.mouse.1);
+            }
+            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
+                let phase = if state == ElementState::Pressed { input::Phase::Start } else { input::Phase::End };
+                self.input.touch(MOUSE_ID, phase, self.mouse.0, self.mouse.1);
+            }
+            WindowEvent::RedrawRequested => self.frame(event_loop),
+            _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, _: &ActiveEventLoop) {
+        if let Some(w) = &self.window {
+            w.request_redraw();
+        }
+    }
+}
+
+pub fn run(event_loop: EventLoop<()>) {
+    event_loop.set_control_flow(ControlFlow::Poll);
+    let mut game = Game::new();
+    event_loop.run_app(&mut game).expect("event loop");
+}
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+fn android_main(app: winit::platform::android::activity::AndroidApp) {
+    use winit::platform::android::EventLoopBuilderExtAndroid;
+    android_logger::init_once(
+        android_logger::Config::default().with_max_level(log::LevelFilter::Info).with_tag("RustCraft"),
+    );
+    let event_loop = EventLoop::builder().with_android_app(app).build().expect("event loop");
+    run(event_loop);
+}

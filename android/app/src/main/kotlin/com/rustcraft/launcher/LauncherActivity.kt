@@ -1,0 +1,76 @@
+package com.rustcraft.launcher
+
+import android.app.Activity
+import android.app.NativeActivity
+import android.content.Intent
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Bundle
+import android.view.Gravity
+import android.view.View
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+
+/** Лаунчер этапа 1: тёмный экран, PLAY запускает Rust-движок, EXIT закрывает приложение. */
+class LauncherActivity : Activity() {
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_FULLSCREEN
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(Color.rgb(14, 14, 18))
+        }
+
+        root.addView(TextView(this).apply {
+            text = "RUSTCRAFT"
+            textSize = 40f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            letterSpacing = 0.15f
+        })
+        root.addView(TextView(this).apply {
+            text = "версия ${BuildConfigCompat.versionName(this@LauncherActivity)}"
+            textSize = 14f
+            setTextColor(Color.rgb(140, 140, 155))
+            gravity = Gravity.CENTER
+            setPadding(0, 8, 0, 48)
+        })
+
+        root.addView(makeButton("PLAY", Color.rgb(76, 175, 80), 280, 72, 22f) {
+            startActivity(Intent(this, NativeActivity::class.java))
+        })
+        root.addView(makeButton("ВЫХОД", Color.rgb(40, 40, 48), 280, 56, 16f) { finishAffinity() })
+
+        setContentView(root)
+    }
+
+    private fun makeButton(label: String, color: Int, wDp: Int, hDp: Int, sp: Float, onClick: () -> Unit): Button {
+        val d = resources.displayMetrics.density
+        return Button(this).apply {
+            text = label
+            textSize = sp
+            setTextColor(Color.WHITE)
+            isAllCaps = false
+            background = GradientDrawable().apply {
+                setColor(color)
+                cornerRadius = 20f * d
+            }
+            layoutParams = LinearLayout.LayoutParams((wDp * d).toInt(), (hDp * d).toInt()).apply {
+                topMargin = (12 * d).toInt()
+            }
+            setOnClickListener { onClick() }
+        }
+    }
+}
+
+private object BuildConfigCompat {
+    fun versionName(a: Activity): String =
+        a.packageManager.getPackageInfo(a.packageName, 0).versionName ?: "?"
+}
