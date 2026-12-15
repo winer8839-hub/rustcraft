@@ -12,11 +12,13 @@ import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import java.io.File
 import android.widget.TextView
+import java.io.File
 
-/** Лаунчер этапа 1: тёмный экран, PLAY запускает Rust-движок, EXIT закрывает приложение. */
+/** Лаунчер: PLAY запускает Rust-движок (в отдельном процессе), ВЫХОД закрывает приложение. */
 class LauncherActivity : Activity() {
+
+    private lateinit var report: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -38,7 +40,7 @@ class LauncherActivity : Activity() {
             letterSpacing = 0.15f
         })
         root.addView(TextView(this).apply {
-            text = "версия ${BuildConfigCompat.versionName(this@LauncherActivity)}"
+            text = "версия ${versionName()}"
             textSize = 14f
             setTextColor(Color.rgb(140, 140, 155))
             gravity = Gravity.CENTER
@@ -50,30 +52,46 @@ class LauncherActivity : Activity() {
         })
         root.addView(makeButton("ВЫХОД", Color.rgb(40, 40, 48), 280, 56, 16f) { finishAffinity() })
 
-        val crash = File(filesDir, "crash.log").takeIf { it.exists() }?.readText()
-        val info = File(filesDir, "info.log").takeIf { it.exists() }?.readText()
-        if (crash != null || info != null) {
-            val report = buildString {
-                if (crash != null) append("ОШИБКА ПРОШЛОГО ЗАПУСКА:\n").append(crash.take(1500)).append("\n\n")
-                if (info != null) append("Диагностика (последние строки):\n").append(info.lines().filter { it.isNotBlank() }.takeLast(16).joinToString("\n"))
-            }
-            val tv = TextView(this).apply {
-                text = report
-                textSize = 11f
-                setTextIsSelectable(true)
-                setTextColor(if (crash != null) Color.rgb(255, 140, 120) else Color.rgb(140, 140, 155))
-                setPadding(40, 24, 40, 24)
-            }
-            root.addView(tv)
+        report = TextView(this).apply {
+            textSize = 11f
+            setTextIsSelectable(true)
+            setPadding(40, 24, 40, 24)
         }
+        root.addView(report)
 
-        val scroll = ScrollView(this).apply {
+        setContentView(ScrollView(this).apply {
             isFillViewport = true
             setBackgroundColor(Color.rgb(14, 14, 18))
             addView(root)
-        }
-        setContentView(scroll)
+        })
     }
+
+    override fun onResume() {
+        super.onResume()
+        refreshReport()
+    }
+
+    /** Показывает ошибку и последние строки диагностики прошлого запуска игры. */
+    private fun refreshReport() {
+        val crash = File(filesDir, "crash.log").takeIf { it.exists() }?.readText()
+        val info = File(filesDir, "info.log").takeIf { it.exists() }?.readText()
+        if (crash == null && info == null) {
+            report.visibility = View.GONE
+            return
+        }
+        report.visibility = View.VISIBLE
+        report.setTextColor(if (crash != null) Color.rgb(255, 140, 120) else Color.rgb(140, 140, 155))
+        report.text = buildString {
+            if (crash != null) append("ОШИБКА ПРОШЛОГО ЗАПУСКА:\n").append(crash.take(1500)).append("\n\n")
+            if (info != null) {
+                append("Диагностика (последние строки):\n")
+                append(info.lines().filter { it.isNotBlank() }.takeLast(18).joinToString("\n"))
+            }
+        }
+    }
+
+    private fun versionName(): String =
+        packageManager.getPackageInfo(packageName, 0).versionName ?: "?"
 
     private fun makeButton(label: String, color: Int, wDp: Int, hDp: Int, sp: Float, onClick: () -> Unit): Button {
         val d = resources.displayMetrics.density
@@ -92,9 +110,4 @@ class LauncherActivity : Activity() {
             setOnClickListener { onClick() }
         }
     }
-}
-
-private object BuildConfigCompat {
-    fun versionName(a: Activity): String =
-        a.packageManager.getPackageInfo(a.packageName, 0).versionName ?: "?"
 }

@@ -232,13 +232,24 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
     use winit::platform::android::EventLoopBuilderExtAndroid;
     if let Some(dir) = app.internal_data_path() {
         let _ = std::fs::remove_file(dir.join("crash.log"));
-        let _ = std::fs::remove_file(dir.join("info.log"));
+        if std::fs::metadata(dir.join("info.log")).map(|m| m.len() > 20_000).unwrap_or(false) {
+            let _ = std::fs::remove_file(dir.join("info.log"));
+        }
         let _ = LOG_DIR.set(dir);
     }
     let _ = log::set_logger(&FileLogger);
     log::set_max_level(log::LevelFilter::Info);
     install_panic_hook();
-    note("RustCraft запущен");
-    let event_loop = EventLoop::builder().with_android_app(app).build().expect("event loop");
+    note("=== новый запуск ===");
+    let event_loop = match EventLoop::builder().with_android_app(app).build() {
+        Ok(l) => l,
+        Err(e) => {
+            write_crash(&format!("Не удалось создать event loop: {e}"));
+            std::process::exit(1);
+        }
+    };
     run(event_loop);
+    note("игра завершена, процесс закрывается");
+    // winit не умеет пересоздавать цикл событий в том же процессе: завершаем процесс игры.
+    std::process::exit(0);
 }
